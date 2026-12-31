@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cistre">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Carnet de cistre</title>
+<style>
+:root{--bg:#fbf8f2;--fg:#1d1b18;--mut:#6d675e;--line:#e0d9cc;--acc:#1f5c46}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.4 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:env(safe-area-inset-top) 12px 90px}
+h1{font-size:22px;margin:14px 0}h2{font-size:18px;margin:14px 0 6px}
+input,select,textarea,button{font:inherit;font-size:16px;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;color:var(--fg)}
+input,textarea,select{width:100%;margin:4px 0}
+button{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+ul{list-style:none;padding:0;margin:8px 0}
+li{display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:6px 0}
+li .t{flex:1;text-align:left;border:0;background:none;padding:8px 0}
+small{color:var(--mut)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#fff;border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;border:0;background:none}nav button.on{color:var(--acc);font-weight:700}
+.sheet{background:#fff;border-radius:10px;margin:6px -8px;overflow:hidden}
+#msg{color:#a33}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav>
+<button data-v="lib">Airs</button><button data-v="sets">Suites</button><button data-v="add">Ajouter</button><button data-v="opt">Réglages</button>
+</nav>
+<script src="abcjs.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
