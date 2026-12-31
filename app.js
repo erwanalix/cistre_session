@@ -162,7 +162,31 @@ function parseCsv(text){
   }
   rows[rows.length-1].push(cell);return rows;
 }
+// Format « une ligne par air » : Set, Titre, Type, Tonalité, Lien, Version, Remarques.
+// Les colonnes sont reconnues à leur en-tête ; une case Set vide = air seul.
+function parseList(rows){
+  const norm=h=>h.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const head=rows[0].map(norm),col=n=>head.indexOf(n);
+  if(col('titre')<0||col('lien')<0)return null;
+  const sets=new Map(),urls={},all=[];
+  for(const row of rows.slice(1)){
+    const get=n=>col(n)<0?'':(row[col(n)]||'').trim();
+    const title=get('titre');if(!title)continue;
+    const url=get('lien').match(/thesession\.org\/tunes\/(\d+)(?:#setting(\d+))?/);
+    const nb=get('version').match(/\d+/);
+    const t={title,id:url?.[1],setting:url?.[2],notes:get('remarques')?[get('remarques')]:[],
+      key:get('tonalite')?[get('type')||'Reel',get('tonalite')].join(', ')+(nb?' #'+nb[0]:''):''};
+    if(t.id)urls[title]=t.id;
+    const name=get('set');
+    if(!sets.has(name))sets.set(name,{name,tunes:[]});
+    sets.get(name).tunes.push(t);all.push(t);
+  }
+  all.forEach(t=>t.id=t.id||urls[t.title]);
+  return [...sets.values()];
+}
 function parseSets(text){
+  const list=parseList(parseCsv(text.replace(/^\uFEFF/,'')));
+  if(list)return list;
   const sets=[],urls={};let set=null;
   for(const row of parseCsv(text.replace(/^\uFEFF/,''))){
     const cells=row.map(c=>c.trim());
@@ -216,12 +240,12 @@ function pick(tune,item){
   if(notes)abc=abc.replace(/^K:/m,()=>'N:'+notes+'\nK:');
   return {abc,warn};
 }
-async function importCsv(text,log){
+async function importCsv(text,log,fromSheet){
   const sets=parseSets(text),report=[],cache={};
   if(!sets.length){log('Aucun set reconnu dans ce fichier.');return}
   const total=sets.reduce((n,x)=>n+x.tunes.length,0);let done=0,ok=0;
   for(const set of sets){
-    const ids=[];
+    const ids=[];let failed=0;
     for(const item of set.tunes){
       log(`Import ${++done}/${total} : ${esc(item.title)}`);
       try{
@@ -233,14 +257,22 @@ async function importCsv(text,log){
           await new Promise(f=>setTimeout(f,300));
         }
         const {abc,warn}=pick(cache[item.id],item);
-        ids.push(addTune(abc).id);ok++;
-        if(warn)report.push(`${item.title} (${set.name}) : ${warn}`);
-      }catch(e){report.push(`${item.title} (${set.name}) : non importé (${item.id?'TheSession ne répond pas':'pas de lien'})`)}
+        // un air déjà présent (même titre, lien et tonalité) est gardé, avec vos retouches
+        const have=db.tunes.find(x=>['T','S','K'].every(f=>field(x.abc,f)===field(abc,f)));
+        ids.push((have||addTune(abc)).id);ok++;
+        if(warn)report.push(`${item.title} (${set.name||'air seul'}) : ${warn}`);
+      }catch(e){failed++;report.push(`${item.title} (${set.name}) : non importé (${item.id?'TheSession ne répond pas':'pas de lien'})`)}
     }
     // un nouvel import met à jour le set du même nom au lieu de le dupliquer
     const old=db.sets.find(x=>x.name===set.name);
-    if(ids.length){if(old)old.ids=ids;else db.sets.push({id:uid(),name:set.name,ids});save()}
+    // en cas d'échec partiel, un set existant n'est pas amputé
+    if(set.name&&ids.length&&!(old&&failed)){
+      if(old){old.ids=ids;if(fromSheet)old.sheet=true}else db.sets.push({id:uid(),name:set.name,ids,sheet:!!fromSheet});
+      save();
+    }
   }
+  // les sets venus de la feuille et supprimés depuis disparaissent (les airs restent)
+  if(fromSheet){db.sets=db.sets.filter(x=>!x.sheet||sets.some(y=>y.name===x.name));save()}
   log(`<b>${ok} airs sur ${total} importés.</b>`+(report.length?'<br>À vérifier :<br>'+report.map(esc).join('<br>'):''));
 }
 // Écoute : synthétiseur d'abcjs. Durée d'une mesure à 100 %, en millisecondes
@@ -283,9 +315,38 @@ function bindPlay(tunes){
   $('#play').onclick=()=>$('#play').textContent.startsWith('■')?stop():play(tunes);
   $('#speed').onchange=e=>{db.speed=+e.target.value;save();if($('#play').textContent.startsWith('■'))play(tunes)};
 }
+// Synchronisation avec une Google Sheet partagée « avec le lien »
+function viaScript(url){ // repli si la lecture directe est refusée par le navigateur
+  return new Promise((ok,ko)=>{
+    const name='gs'+uid(),tag=document.createElement('script');
+    const end=()=>{delete window[name];tag.remove();clearTimeout(timer)};
+    const timer=setTimeout(()=>{end();ko(new Error('délai'))},15000);
+    window[name]=d=>{end();d.table?ok(d.table.rows.map(r=>r.c.map(c=>'"'+String(c?.v??'').replace(/"/g,'""')+'"').join(',')).join('\n')):ko(new Error('refus'))};
+    tag.onerror=()=>{end();ko(new Error('réseau'))};
+    tag.src=url+'&tqx=responseHandler:'+name;document.head.appendChild(tag);
+  });
+}
+async function readSheet(link){
+  const id=(link.match(/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})/)||[])[1];
+  if(!id)throw new Error('lien');
+  const gid=(link.match(/[#&?]gid=(\d+)/)||[])[1];
+  const base='https://docs.google.com/spreadsheets/d/'+id,tab=gid?'&gid='+gid:'';
+  try{
+    const r=await fetch(base+'/export?format=csv'+tab);
+    if(r.ok&&/csv/.test(r.headers.get('content-type')||''))return await r.text();
+  }catch(e){}
+  return viaScript(base+'/gviz/tq?headers=0'+tab);
+}
+async function sync(log){
+  log('Lecture de la feuille…');
+  let text;
+  try{text=await readSheet(db.sheet)}
+  catch(e){log("Feuille illisible. Vérifiez le lien, le partage « Tous les utilisateurs disposant du lien » et le réseau.");return}
+  await importCsv(text,log,true);
+}
 const VIEWS={
   lib(){
-    app.innerHTML=`<h1>Mes airs <small>version 7</small></h1><input id="q" placeholder="Titre, type, tonalité…"><ul id="l"></ul>`;
+    app.innerHTML=`<h1>Mes airs <small>version 9</small></h1><input id="q" placeholder="Titre, type, tonalité…"><ul id="l"></ul>`;
     const list=()=>{
       const q=$('#q').value.toLowerCase();
       const rows=db.tunes.filter(t=>(t.title+' '+meta(t)).toLowerCase().includes(q)).sort((a,b)=>a.title.localeCompare(b.title));
@@ -310,8 +371,13 @@ const VIEWS={
     $('#del').onclick=()=>{if(!confirm('Supprimer « '+t.title+' » ?'))return;db.tunes=db.tunes.filter(x=>x!==t);db.sets.forEach(s=>s.ids=s.ids.filter(i=>i!==id));save();show('lib')};
   },
   sets(){
-    app.innerHTML=`<h1>Mes suites</h1><ul>${db.sets.map(s=>`<li><button class="t" data-id="${s.id}">${esc(s.name)}<br><small>${esc(s.ids.map(i=>byId(i)?.title).filter(Boolean).join(' / '))}</small></button></li>`).join('')||'<li><small>Ouvrez un air puis « Ajouter à une suite ».</small></li>'}</ul>`;
+    app.innerHTML=`<h1>Mes suites</h1>${db.sheet?'<button class="p" id="sync">↻ Synchroniser</button><p id="log"></p>':'<p><small>Pour synchroniser avec votre Google Sheet, collez son lien dans « Réglages ».</small></p>'}<ul>${db.sets.map(s=>`<li><button class="t" data-id="${s.id}">${esc(s.name)}<br><small>${esc(s.ids.map(i=>byId(i)?.title).filter(Boolean).join(' / '))}</small></button></li>`).join('')||'<li><small>Ouvrez un air puis « Ajouter à une suite ».</small></li>'}</ul>`;
     app.querySelectorAll('.t').forEach(b=>b.onclick=()=>show('set',b.dataset.id));
+    if(db.sheet)$('#sync').onclick=async e=>{
+      const out=$('#log');e.target.disabled=true;let last='';
+      await sync(m=>out.innerHTML=last=m);
+      if(out.isConnected){show('sets');$('#log').innerHTML=last}
+    };
   },
   set(id){
     const s=db.sets.find(x=>x.id===id);
@@ -371,12 +437,14 @@ const VIEWS={
     app.innerHTML=`<h1>Réglages</h1>
     <h2>Tablature GDADA</h2><select id="o"><option value="session">Usage session (sonne une octave plus bas)</option><option value="reel">Hauteur réelle écrite</option></select>
     <h2>Taille</h2><select id="z"><option value="normal">Normale</option><option value="big">Grande</option></select>
+    <h2>Google Sheet</h2><input id="sheet" placeholder="Lien de partage de la feuille" value="${esc(db.sheet||'')}">
     <h2>Sauvegarde</h2><p><small>${db.tunes.length} air(s), ${db.sets.length} suite(s), enregistrés sur ce téléphone uniquement.</small></p>
     <div class="row"><button class="p" id="exp">Exporter</button></div>
     <label>Restaurer une sauvegarde<input type="file" id="imp" accept=".json,application/json"></label>`;
     $('#o').value=db.octave;$('#z').value=db.size;
     $('#o').onchange=e=>{db.octave=e.target.value;save()};
     $('#z').onchange=e=>{db.size=e.target.value;save()};
+    $('#sheet').onchange=e=>{db.sheet=e.target.value.trim();save()};
     $('#exp').onclick=()=>{
       const a=document.createElement('a');
       a.href=URL.createObjectURL(new Blob([JSON.stringify(db,null,1)],{type:'application/json'}));
